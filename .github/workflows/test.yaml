@@ -12,13 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 3
+          ref: 093e557fc57d09b29316e19dd67455aee4481565
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
       - name: Install the project's locked environment
         run: uv sync --locked --dev --all-extras --python 3.11
       - name: Reproduce the unnecessary model request
         run: |
-          git switch --detach 40cb0347601f181caee8bceb648ba6fbbf608b7f
+          git restore --source=4cd97348bf6d2e1bb1be624d4b93a281c5e08ab6 -- browser_use/agent/service.py
+          git diff --exit-code 4cd97348bf6d2e1bb1be624d4b93a281c5e08ab6 -- browser_use/
           rc=0
           uv run --no-sync pytest -v tests/ci/test_browser.py::test_downloads_lists_a_cloud_browsers_finished_files --junitxml="$RUNNER_TEMP/baseline.xml" || rc=$?
           test "$rc" = 1
@@ -37,7 +39,8 @@ jobs:
           PY
       - name: Verify the candidate and existing delivery controls
         run: |
-          git switch --detach 79a1c73af61b8e66acd08b640413a54ef5228f40
+          git restore --source=HEAD -- browser_use/agent/service.py
+          git diff --exit-code HEAD
           uv run --no-sync pytest -v tests/ci/test_browser.py::test_downloads_lists_a_cloud_browsers_finished_files tests/ci/test_browser.py::test_cloud_download_from_an_earlier_workspace_still_needs_a_delivery_repair tests/ci/test_browser.py::test_custom_download_listing_does_not_promise_a_workspace_file
           uv run --no-sync ruff check --no-fix browser_use/agent/service.py tests/ci/test_browser.py
           uv run --no-sync ruff format --check browser_use/agent/service.py tests/ci/test_browser.py
