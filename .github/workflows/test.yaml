@@ -1,46 +1,39 @@
-name: Verify cloud download refresh
+name: Compare Chrome checks on upstream main and candidate
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  reproduce-and-fix:
+  compare:
     if: github.repository == 'po-et/browser-use'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     env:
       ANONYMIZED_TELEMETRY: 'false'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: 093e557fc57d09b29316e19dd67455aee4481565
-          fetch-depth: 2
+          fetch-depth: 6
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
-      - name: Install the project's locked environment
+      - name: Install the locked dependencies on the disposable runner
         run: uv sync --locked --dev --all-extras --python 3.11
-      - name: Reproduce the unnecessary model request
+      - name: Compare both tests on the same runner with isolated Chrome profiles
         run: |
-          git restore --source=4cd97348bf6d2e1bb1be624d4b93a281c5e08ab6 -- browser_use/agent/service.py
-          git diff --exit-code 4cd97348bf6d2e1bb1be624d4b93a281c5e08ab6 -- browser_use/
+          export CHROME="$(command -v google-chrome)"
+          test -x "$CHROME"
           rc=0
-          uv run --no-sync pytest -v tests/ci/test_browser.py::test_downloads_lists_a_cloud_browsers_finished_files --junitxml="$RUNNER_TEMP/baseline.xml" || rc=$?
-          test "$rc" = 1
+          for ref in 30dffbb9285e7bd8d2c81698d8a4712d5953ada5 093e557fc57d09b29316e19dd67455aee4481565; do
+            git switch --detach "$ref"
+            git diff --exit-code HEAD
+            uv run --no-sync pytest -v tests/ci/test_browser_use_cli.py::test_page_info_waiting_for_the_document_still_reports_a_dialog tests/ci/test_agent.py::test_keep_alive_keeps_browser_and_repl_between_runs --junitxml="$RUNNER_TEMP/$ref.xml" || rc=1
+          done
           python - <<'PY'
-          import os
+          import glob, os
           from xml.etree import ElementTree as ET
-          tests = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "baseline.xml")).findall(".//testcase")
-          assert len(tests) == 2, len(tests)
-          by_name = {test.attrib["name"]: test for test in tests}
-          normal = by_name["test_downloads_lists_a_cloud_browsers_finished_files[False]"]
-          interrupted = by_name["test_downloads_lists_a_cloud_browsers_finished_files[True]"]
-          assert not list(normal), ET.tostring(normal)
-          assert interrupted.find("error") is None and interrupted.find("skipped") is None
-          failure = interrupted.find("failure")
-          assert failure is not None and "assert 3 == 2" in (failure.text or ""), ET.tostring(interrupted)
+          reports = glob.glob(os.path.join(os.environ['RUNNER_TEMP'], '*.xml'))
+          assert len(reports) == 2
+          for report in reports:
+              cases = ET.parse(report).findall('.//testcase')
+              assert len(cases) == 2 and not any(case.find('skipped') is not None for case in cases)
           PY
-      - name: Verify the candidate and existing delivery controls
-        run: |
-          git restore --source=HEAD -- browser_use/agent/service.py
-          git diff --exit-code HEAD
-          uv run --no-sync pytest -v tests/ci/test_browser.py::test_downloads_lists_a_cloud_browsers_finished_files tests/ci/test_browser.py::test_cloud_download_from_an_earlier_workspace_still_needs_a_delivery_repair tests/ci/test_browser.py::test_custom_download_listing_does_not_promise_a_workspace_file
-          uv run --no-sync ruff check --no-fix browser_use/agent/service.py tests/ci/test_browser.py
-          uv run --no-sync ruff format --check browser_use/agent/service.py tests/ci/test_browser.py
+          exit "$rc"
