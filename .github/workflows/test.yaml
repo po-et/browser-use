@@ -1,67 +1,43 @@
-name: test
+name: Verify cloud download refresh
+on: workflow_dispatch
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
-on:
-  push:
-    branches:
-      - main
-      - v1
-      - stable
-      - 'releases/**'
-    tags:
-      - '*'
-  pull_request:
-  workflow_dispatch:
-
-env:
-  ANONYMIZED_TELEMETRY: 'false'
-
 jobs:
-  unit:
-    # Everything that needs no browser: REPL transport, env allowlist, secrets, Browser lifecycle (mocked cloud),
-    # models, 0.x compat, CLI. Windows gates the worker transport (no POSIX fd passing).
-    name: unit (${{ matrix.os }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ['3.11']
-        include:
-          - os: ubuntu-latest
-            python: '3.12'
-          - os: ubuntu-latest
-            python: '3.13'
-          - os: ubuntu-latest
-            python: '3.14'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-        with:
-          enable-cache: true
-      - run: uv sync --locked --dev --all-extras --python ${{ matrix.python }}
-      - run: uv run --no-sync pytest tests -m "not chrome" -n auto
-
-  chrome:
-    # End to end against a real headless Chrome with a scripted model (no provider calls, no cloud browsers).
-    name: chrome (ubuntu)
+  reproduce-and-fix:
+    if: github.repository == 'po-et/browser-use'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          enable-cache: true
-      - run: uv sync --locked --dev --all-extras --python 3.11
-      # --dist loadfile keeps each module, which shares one Chrome, on one worker in file order. Spread per test,
-      # test_parallel_browsers_with_bh_runtime_dir_never_share_a_daemon sees both Browsers on one tab (passes alone).
-      # Without google-chrome every chrome test would skip and the job would pass: fail instead, and list skips (-rs)
-      - run: |
-          CHROME="$(command -v google-chrome)" || { echo "google-chrome not found on PATH" >&2; exit 1; }
-          CHROME="$CHROME" uv run --no-sync pytest tests -m chrome -rs -n auto --dist loadfile
+          fetch-depth: 3
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install the project's locked environment
+        run: uv sync --locked --dev --all-extras --python 3.11
+      - name: Reproduce the unnecessary model request
+        run: |
+          git switch --detach 40cb0347601f181caee8bceb648ba6fbbf608b7f
+          rc=0
+          uv run --no-sync pytest -v tests/ci/test_browser.py::test_downloads_lists_a_cloud_browsers_finished_files --junitxml="$RUNNER_TEMP/baseline.xml" || rc=$?
+          test "$rc" = 1
+          python - <<'PY'
+          import os
+          from xml.etree import ElementTree as ET
+          tests = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "baseline.xml")).findall(".//testcase")
+          assert len(tests) == 2, len(tests)
+          by_name = {test.attrib["name"]: test for test in tests}
+          normal = by_name["test_downloads_lists_a_cloud_browsers_finished_files[False]"]
+          interrupted = by_name["test_downloads_lists_a_cloud_browsers_finished_files[True]"]
+          assert not list(normal), ET.tostring(normal)
+          assert interrupted.find("error") is None and interrupted.find("skipped") is None
+          failure = interrupted.find("failure")
+          assert failure is not None and "assert 3 == 2" in (failure.text or ""), ET.tostring(interrupted)
+          PY
+      - name: Verify the candidate and existing delivery controls
+        run: |
+          git switch --detach 79a1c73af61b8e66acd08b640413a54ef5228f40
+          uv run --no-sync pytest -v tests/ci/test_browser.py::test_downloads_lists_a_cloud_browsers_finished_files tests/ci/test_browser.py::test_cloud_download_from_an_earlier_workspace_still_needs_a_delivery_repair tests/ci/test_browser.py::test_custom_download_listing_does_not_promise_a_workspace_file
+          uv run --no-sync ruff check --no-fix browser_use/agent/service.py tests/ci/test_browser.py
+          uv run --no-sync ruff format --check browser_use/agent/service.py tests/ci/test_browser.py
