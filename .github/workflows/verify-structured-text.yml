@@ -1,0 +1,37 @@
+name: Check structured text delivery
+on:
+  push:
+    branches: ['verify/structured-text-*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/browser-use'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - run: uv sync --locked --dev --all-extras --python 3.11
+      - name: Public Agent.run and focused regression
+        run: |
+          CHROME="$(command -v google-chrome)"
+          export CHROME
+          uv run --no-sync pytest tests/ci/test_loop.py::test_an_empty_structured_text_delivery_gets_one_repair tests/ci/test_delivery_probe.py -vs -rs --tb=short
+      - name: Candidate tree only
+        run: |
+          git switch --detach HEAD^
+          git rev-parse 'HEAD^{tree}'
+          uv run --no-sync ruff check --no-fix browser_use/agent/loop.py tests/ci/test_loop.py
+          uv run --no-sync ruff format --check browser_use/agent/loop.py tests/ci/test_loop.py
+          uv run --no-sync pyright
+          CHROME="$(command -v google-chrome)"
+          export CHROME
+          uv run --no-sync pytest tests/ci/test_loop.py tests/ci/test_agent.py -n auto --dist loadfile -rs --tb=short
