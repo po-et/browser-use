@@ -1,0 +1,58 @@
+name: Judge cancellation judge-unrelated-checks
+on:
+  push:
+    branches: ['verify/judge-unrelated-checks']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/browser-use'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          clean: false
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - name: Use exact source
+        run: |
+          git switch --detach HEAD^
+          git rev-parse HEAD 'HEAD^{tree}'
+          uv sync --locked --dev --all-extras --python 3.11
+      - name: Check boundaries on exact candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "291acb922a8567d0a5ebfbf644cb9b7e567f1584"
+          test "$(git rev-parse HEAD:Dockerfile)" = "253487aaa6e608d0b35b891051842bccc7ebc669"
+          test "$(git rev-parse HEAD:tests/ci/test_ultrafast.py)" = "1c6b64c805b1bef9602310a83d11357fb5f6d098"
+      - name: Recheck the failed Chrome dialog test with a real REPL and headless browser
+        run: |
+          export CHROME="$(command -v google-chrome)"
+          "$CHROME" --version
+          uv run --no-sync --python 3.11 pytest tests/ci/test_ultrafast.py::test_dialogs_are_accepted_and_reported -vrA --tb=short
+      - name: Isolate version output on the same pinned Debian base without any app code
+        if: always() && !cancelled()
+        run: |
+          base="$(awk '/^FROM /{ print $2; exit }' Dockerfile)"
+          test "$base" = "python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
+          docker run --platform linux/amd64 -i "$base" /bin/bash -o pipefail -s <<'SH'
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          dpkg --version
+          count=0
+          for i in {1..512}; do
+            dpkg --version | head -n1 > /dev/null
+            rc=("${PIPESTATUS[@]}")
+            if [[ ${rc[0]} == 141 && ${rc[1]} == 0 ]]; then
+              count=$((count+1))
+            elif [[ ${rc[0]} != 0 || ${rc[1]} != 0 ]]; then
+              printf "unexpected statuses %s\n" "${rc[*]}"
+              exit 1
+            fi
+          done
+          echo "dpkg head SIGPIPE 141 cases $count / 512 in stock base"
+          SH
