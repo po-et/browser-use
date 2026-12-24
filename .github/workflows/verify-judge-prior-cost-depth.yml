@@ -1,0 +1,49 @@
+name: Judge cancellation judge-prior-cost-depth
+on:
+  push:
+    branches: ['verify/judge-prior-cost-depth']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/browser-use'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 3
+          clean: false
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - name: Use exact source
+        run: |
+          git switch --detach HEAD^
+          git rev-parse HEAD 'HEAD^{tree}'
+          uv sync --locked --dev --all-extras --python 3.11
+      - name: Verify the new prior-cost assertion and its negative control
+        run: |
+          test "$(git rev-parse HEAD)" = "291acb922a8567d0a5ebfbf644cb9b7e567f1584"
+          git diff --numstat HEAD^ HEAD
+          git diff --exit-code HEAD^ HEAD -- browser_use
+          target="tests/ci/test_judge.py::test_cancelling_during_browser_shutdown_skips_the_judge"
+          uv run --python 3.11 --no-sync ruff check --no-fix tests/ci/test_judge.py
+          uv run --python 3.11 --no-sync ruff format --check tests/ci/test_judge.py
+          uv run --python 3.11 --no-sync pytest "$target" -v --tb=short
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("browser_use/agent/service.py")
+          original=p.read_text()
+          to_replace="self._final_page = self._judge_cost = None"
+          assert original.count(to_replace)==1
+          p.write_text(original.replace(to_replace, "self._final_page = None"))
+          PY
+          set -o pipefail
+          rc=0
+          uv run --python 3.11 --no-sync pytest "$target" -v --tb=short | tee "$RUNNER_TEMP/mutation.log" || rc=$?
+          test "$rc" = 1
+          grep -F 'assert 0.01 is None' "$RUNNER_TEMP/mutation.log"
