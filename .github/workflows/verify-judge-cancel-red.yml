@@ -1,0 +1,30 @@
+name: Judge cancellation judge-cancel-red
+on:
+  push:
+    branches: ['verify/judge-cancel-red']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/browser-use'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          clean: false
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - name: Use exact source
+        run: |
+          git switch --detach HEAD^
+          git rev-parse HEAD 'HEAD^{tree}'
+          uv sync --locked --dev --all-extras --python 3.11
+      - name: Public Agent.run and positive control
+        run: |
+          uv run --no-sync pytest tests/ci/test_judge.py::test_each_run_is_judged_once_by_the_agents_own_model tests/ci/test_judge.py::test_cancelling_during_browser_shutdown_skips_the_judge -vv --tb=short -rs
