@@ -1,5 +1,6 @@
 """The judge: one request to the agent's own model after each run (Agent(judge=False) turns it off)."""
 
+import asyncio
 import json
 
 import pytest
@@ -69,6 +70,25 @@ async def test_each_run_is_judged_once_by_the_agents_own_model(fake_browser, tmp
 	assert seen[1][: len(seen[0]) - 1] == seen[0][:-1] and judge_request.instructions == run_request.instructions
 	assert JUDGE_PROMPT in judge_request.parts[-1].content[0]
 	assert '<task>\nfind the price\n</task>' in judge_request.parts[-1].content[0]
+
+
+async def test_cancelling_during_browser_shutdown_skips_the_judge(fake_browser, monkeypatch, tmp_path):
+	stopping = asyncio.Event()
+
+	async def stop(self, downloads_dir=None):
+		stopping.set()
+		await asyncio.Future()
+
+	monkeypatch.setattr(Browser, 'stop', stop)
+	model, seen = script(FINISH, json.dumps(VERDICT))
+	task = asyncio.create_task(agent(model, tmp_path, use_vision=False).run())
+	try:
+		await asyncio.wait_for(stopping.wait(), timeout=10)
+	finally:
+		task.cancel()
+	with pytest.raises(asyncio.CancelledError):
+		await task
+	assert len(seen) == 1  # only the run's request
 
 
 @pytest.mark.parametrize('off', [{'judge': False}, {'use_judge': False}])
