@@ -1,0 +1,79 @@
+name: Judge cancellation judge-chrome-confirm
+on:
+  push:
+    branches: ['verify/judge-chrome-confirm']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/browser-use'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 3
+          clean: false
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - name: Use exact source
+        run: |
+          git switch --detach HEAD^
+          git rev-parse HEAD 'HEAD^{tree}'
+          uv sync --locked --dev --all-extras --python 3.11
+      - name: Real headless Chrome shutdown on exact candidate and main
+        run: |
+          test "$(git rev-parse HEAD)" = "7506bb9b4eed312b60c57440cc30198a53ee2fdc"
+          export CHROME="$(command -v google-chrome)"
+          "$CHROME" --version
+          cat > tests/ci/test_real_stop_probe.py <<'PY'
+          import asyncio, json, os, pytest
+          from conftest import script
+          from browser_use import Agent, Browser
+          from browser_use.agent.judge import JUDGE_PROMPT
+          
+          
+          @pytest.fixture(autouse=True)
+          def no_judge():
+              # Override the conftest fixture to keep the real judge enabled for this probe.
+              assert Agent._judge.__module__ == "browser_use.agent.service"
+          
+          
+          async def test_real_stop(tmp_path, monkeypatch):
+              stopping = asyncio.Event()
+              procs = []
+              async def hold_downloads(self):
+                  proc = self._local.proc
+                  assert proc.poll() is None
+                  procs.append(proc)
+                  stopping.set()
+                  await asyncio.Future()
+          
+              monkeypatch.setattr(Browser, "_finish_downloads", hold_downloads)
+              browser = Browser('chromium', headless=True, executable_path=os.environ['CHROME'])
+              verdict = dict(success=True, failure_reason=None, description='ok', prompt_injection_detected=False,
+                             bot_block_or_captcha_detected=False, gotchas=[])
+              model, seen = script(('finish', {'success':True, 'result':'done'}), json.dumps(verdict))
+              ag = Agent("Finish this local test", model, browser=browser, workspace=tmp_path)
+              task = asyncio.create_task(ag.run())
+              try:
+                  await asyncio.wait_for(stopping.wait(), 40)
+              finally:
+                  task.cancel()
+              with pytest.raises(asyncio.CancelledError):
+                  await task
+              assert task.cancelled() and browser._local is None and procs[0].poll() is not None
+              judges = sum(JUDGE_PROMPT in messages[-1].parts[-1].content[0] for messages in seen[1:])
+              print('NATIVE: Chrome exited; caller saw cancellation; requests', len(seen), 'judge calls', judges)
+              assert len(seen) == int(os.environ['EXPECTED'])
+              assert judges == len(seen) - 1
+          PY
+          EXPECTED=1 uv run --no-sync --python 3.11 pytest tests/ci/test_real_stop_probe.py -vs --tb=short
+          git switch --detach HEAD^
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "68dd14f0b5203a086dac0f50acee6b3322e4bd7f"
+          EXPECTED=2 uv run --no-sync --python 3.11 pytest tests/ci/test_real_stop_probe.py -vs --tb=short
